@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+motor
+deepface
+opencv-python-headless
+tf-keras
+scipy
+python-multipart

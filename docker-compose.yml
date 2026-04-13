@@ -1,0 +1,62 @@
+version: '3.8'
+
+services:
+  # Base de Datos Postgres (Placas)
+  db_placas:
+    image: postgres:15
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: reconocimiento_db
+      TZ: America/Bogota
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  # Base de Datos MongoDB (Rostros)
+  db_rostros:
+    image: mongo:latest
+    restart: always
+    environment:
+      TZ: America/Bogota
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  # API Placas
+  api_placas:
+    build: ./servicio_gestion_placas
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db_placas
+    environment:
+      DATABASE_URL: postgresql://postgres:admin123@db_placas:5432/reconocimiento_db
+      TZ: America/Bogota
+
+  # API Rostros
+  api_rostros:
+    build: ./servicio_biometria_rostros
+    ports:
+      - "8001:8001"
+    depends_on:
+      - db_rostros
+    environment:
+      TZ: America/Bogota
+
+  # Frontend React
+  frontend:
+    build: ./sra-frontend
+    ports:
+      - "3000:3000"
+    stdin_open: true 
+    tty: true
+    environment:
+      TZ: America/Bogota
+
+volumes:
+  postgres_data:
+  mongo_data:
