@@ -4,6 +4,7 @@ import axios from 'axios';
 const Monitoreo = () => {
   const [logsPlacas, setLogsPlacas] = useState([]);
   const [logsRostros, setLogsRostros] = useState([]);
+  const urlBase = "http://127.0.0.1:8000/";
 
   useEffect(() => {
     const fetchLogs = async () => {
@@ -37,6 +38,7 @@ const Monitoreo = () => {
                 <th style={{ padding: '10px' }}>Fecha</th>
                 <th>Placa</th>
                 <th>Resultado</th>
+                <th>Foto</th>
               </tr>
             </thead>
             <tbody>
@@ -45,9 +47,32 @@ const Monitoreo = () => {
                   <td style={{ padding: '10px' }}>{new Date(log.fecha_acceso).toLocaleString()}</td>
                   <td>{log.placa_leida}</td>
                   <td style={{ color: log.exitoso ? 'green' : 'red' }}>{log.exitoso ? 'EXITOSO' : 'DENEGADO'}</td>
+                  <td>
+                    {log.photo_path ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pathLimpio = log.photo_path.replace(/\\/g, "/");
+                          window.open(urlBase + pathLimpio, "_blank");
+                        }}
+                        style={{
+                          backgroundColor: '#2563eb',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '6px',
+                          padding: '8px 12px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Ver Foto
+                      </button>
+                    ) : (
+                      <span style={{ color: '#94a3b8' }}>Sin imagen</span>
+                    )}
+                  </td>
                 </tr>
               )) : (
-                <tr><td colSpan="3" style={{ padding: '10px', color: '#94a3b8' }}>No hay registros de placas aún.</td></tr>
+                <tr><td colSpan="4" style={{ padding: '10px', color: '#94a3b8' }}>No hay registros de placas aún.</td></tr>
               )}
             </tbody>
           </table>
