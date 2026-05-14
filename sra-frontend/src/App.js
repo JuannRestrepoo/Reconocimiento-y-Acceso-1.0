@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react
 import Registro from './pages/Registro';
 import Monitoreo from './pages/Monitoreo';
 import Acceso from './pages/Acceso';
+import ChatWidget from './components/ChatWidget';
 
 // Componente para los links del menú con detección de ruta activa
 const NavItem = ({ to, icon, label }) => {
@@ -87,6 +88,7 @@ function App() {
             </Routes>
           </div>
         </main>
+        <ChatWidget />
       </div>
     </Router>
   );

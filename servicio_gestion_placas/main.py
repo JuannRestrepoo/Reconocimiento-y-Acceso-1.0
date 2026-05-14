@@ -45,12 +45,14 @@ import cv2
 import numpy as np
 import datetime
 from typing import Optional
-import models, database
+import models, database, schemas
+
 
 # Importamos las IAs al final para que ya hayan leído los parches de arriba
 from ultralytics import YOLO
 import paddle
 from paddleocr import PaddleOCR
+from sqlalchemy.exc import IntegrityError
 
 # =================================================================
 # 3. INICIALIZACIÓN
@@ -282,6 +284,8 @@ app.mount("/fotos_placas", StaticFiles(directory="fotos_placas"), name="fotos_pl
 @app.post("/registrar-usuario-ia")
 async def registrar_usuario_ia(
     nombre: str = Form(...), 
+    documento: str = Form(...),      # Nuevo campo
+    correo: str = Form(...),         # Nuevo campo
     file: UploadFile = File(...), 
     db: Session = Depends(database.get_db)
 ):
@@ -297,23 +301,26 @@ async def registrar_usuario_ia(
         if img is None:
             raise HTTPException(status_code=400, detail="No se pudo decodificar la imagen.")
 
-        # --- PASO 1: DETECCIÓN DE VEHÍCULO (YOLO) ---
+        # --- PASO 1: DETECCIÓN DE VEHÍCULO E IA (YOLO/OCR) ---
+        # Aquí usas tu función extraer_placa_desde_frame
         tipo_detectado, placa_final = extraer_placa_desde_frame(img)
 
-        # --- PASO 4: VALIDACIÓN Y GUARDADO ---
+        # --- PASO 2: VALIDACIÓN DE IA ---
         if placa_final == PLACA_NO_DETECTADA:
             raise HTTPException(
                 status_code=400, 
-                detail=f"Vehículo detectado como '{tipo_detectado}', pero la placa no es legible. Verifica la iluminación o nitidez."
+                detail=f"Vehículo detectado como '{tipo_detectado}', pero la placa no es legible. Verifica la iluminación."
             )
 
-        # Guardar imagen físicamente
+        # Guardar imagen físicamente (Evidencia del registro)
         ruta_foto = guardar_evidencia(img, "registro")
 
-        # Crear registro en base de datos
+        # --- PASO 3: GUARDADO EN BASE DE DATOS ---
         nuevo_usuario = models.Usuario(
             nombre=nombre,
-            placa_vehiculo=placa_final,
+            documento=documento,              # Asignación del nuevo campo
+            correo=correo,                    # Asignación del nuevo campo
+            placa_vehiculo=placa_final.upper(), # Normalizado para optimización de búsqueda
             tipo_vehiculo=tipo_detectado,
             photo_path=ruta_foto,
             estado="activo"
@@ -326,16 +333,28 @@ async def registrar_usuario_ia(
         return {
             "estado": "Registro Exitoso", 
             "usuario": nombre,
+            "documento": documento,
+            "correo": correo,
             "tipo": tipo_detectado, 
             "placa": placa_final,
             "foto": ruta_foto
         }
+
+    except IntegrityError as e:
+        db.rollback()
+        error_msg = str(e.orig).lower()
+        # Manejo de duplicados para mantener la integridad referencial
+        if "placa" in error_msg:
+            raise HTTPException(status_code=400, detail="Esta placa ya existe en el sistema.")
+        
+        raise HTTPException(status_code=400, detail="Error de integridad en los datos.")
 
     except Exception as e:
         db.rollback()
         if isinstance(e, HTTPException): raise e
         print(f"🔥 Error Crítico en el Servidor: {e}")
         raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
+    
 # --- ENDPOINT 2: ACCESO (CON BUSQUEDA MEJORADA) ---
 @app.post("/detectar-y-autorizar")
 async def procesar_acceso_diario(
@@ -343,59 +362,83 @@ async def procesar_acceso_diario(
     db: Session = Depends(database.get_db)
 ):
     try:
+        # 1. Procesamiento de imagen
         contents = await file.read()
         nparr = np.frombuffer(contents, np.uint8)
         image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
         if image is None:
-            raise HTTPException(status_code=400, detail="Error al procesar la imagen")
+            raise HTTPException(status_code=400, detail="Error al procesar la imagen enviada")
 
-        # Filtro YOLO
+        # 2. IA: Extracción de placa (YOLO/OCR)
         _, placa_detectada = extraer_placa_desde_frame(image)
-        if placa_detectada == PLACA_NO_DETECTADA:
-            return {
-                "status": "Procesado",
-                "acceso": "DENEGADO",
-                "placa": PLACA_NO_DETECTADA,
-                "usuario": "Desconocido"
-            }
+        
+        # Normalizamos la placa a mayúsculas para la búsqueda en DB
+        placa_busqueda = placa_detectada.upper() if placa_detectada != PLACA_NO_DETECTADA else PLACA_NO_DETECTADA
 
-        sujeto = buscar_usuario_por_placa(db, placa_detectada)
+        # 3. Lógica de Negocio: Búsqueda y Validación
+        sujeto = None
+        if placa_busqueda != PLACA_NO_DETECTADA:
+            # Buscamos al usuario en la tabla maestra
+            sujeto = db.query(models.Usuario).filter(models.Usuario.placa_vehiculo == placa_busqueda).first()
 
+        # Determinamos si el acceso es válido (Debe existir el usuario y estar activo)
         es_exitoso = True if (sujeto and sujeto.estado == "activo") else False
+        
+        # Guardar evidencia física del intento de acceso
         ruta_foto_acceso = guardar_evidencia(image, "acceso")
 
+        # 4. Auditoría: Crear registro en registros_acceso
         nuevo_log = models.RegistroAcceso(
-            usuario_id=sujeto.id if sujeto else None,
-            placa_leida=placa_detectada,
-            photo_path=ruta_foto_acceso,
+            id_usuario_asociado=sujeto.id_usuario if sujeto else None, # FK sincronizada
+            placa_leida=placa_busqueda,
+            photo_path=ruta_foto_acceso, # Nueva columna de evidencia
             exitoso=es_exitoso
         )
         
         db.add(nuevo_log)
         db.commit()
+        db.refresh(nuevo_log)
 
+        # 5. Respuesta al sistema de control de acceso
         return {
             "status": "Procesado",
             "acceso": "AUTORIZADO" if es_exitoso else "DENEGADO", 
-            "placa": placa_detectada,
-            "usuario": sujeto.nombre if sujeto else "Desconocido"
+            "placa": placa_busqueda,
+            "usuario": sujeto.nombre if sujeto else "No registrado",
+            "motivo": "Usuario inactivo" if (sujeto and not es_exitoso) else "OK" if es_exitoso else "Placa no encontrada",
+            "registro_id": nuevo_log.id_registro
         }
+
     except Exception as e:
         db.rollback()
-        print(f"Error en acceso: {str(e)}")
+        print(f"🔥 Error en flujo de acceso: {str(e)}")
         if isinstance(e, HTTPException): raise e
-        raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error interno en el procesamiento de acceso: {str(e)}")
+
+
+#--- ENDPOINT 3: REGISTRO DESDE CÁMARA (CON VALIDACIÓN DE NOMBRE) ---
 
 @app.post("/registrar-camara")
-def registrar_camara(payload: RegistroCamaraRequest, db: Session = Depends(database.get_db)):
+def registrar_camara(payload: schemas.RegistroCamaraRequest, db: Session = Depends(database.get_db)):
+    """
+    Registra o actualiza un usuario capturado por cámara usando Base64.
+    Requiere nombre, documento y correo en el payload para cumplir con la nueva DB.
+    """
+    # 1. Validaciones iniciales de datos obligatorios
     if not payload.nombre or not payload.nombre.strip():
-        raise HTTPException(status_code=400, detail="El nombre es obligatorio para el registro.")
+        raise HTTPException(status_code=400, detail="El nombre es obligatorio.")
+    if not payload.documento or not payload.documento.strip():
+        raise HTTPException(status_code=400, detail="El documento es obligatorio para la base de datos.")
+    if not payload.correo or not payload.correo.strip():
+        raise HTTPException(status_code=400, detail="El correo es obligatorio para la base de datos.")
 
+    # 2. Procesamiento de Imagen (IA)
     image = decodificar_imagen_base64(payload.image)
-
+    
     try:
         tipo_detectado, placa_detectada = procesar_imagen_ia(image)
+        
         if placa_detectada == PLACA_NO_DETECTADA:
             return {
                 "estado": "Placa no detectada",
@@ -403,18 +446,29 @@ def registrar_camara(payload: RegistroCamaraRequest, db: Session = Depends(datab
                 "placa": PLACA_NO_DETECTADA,
                 "tipo": tipo_detectado
             }
+            
         ruta_foto = guardar_evidencia(image, "registro_camara")
+        placa_normalizada = placa_detectada.upper()
 
-        usuario = db.query(models.Usuario).filter(models.Usuario.placa_vehiculo == placa_detectada).first()
+        # 3. Lógica Upsert (Actualizar o Insertar)
+        # Buscamos por placa_vehiculo usando el nuevo nombre de columna
+        usuario = db.query(models.Usuario).filter(models.Usuario.placa_vehiculo == placa_normalizada).first()
+        
         if usuario:
+            # Actualizamos datos existentes
             usuario.nombre = payload.nombre.strip()
+            usuario.documento = payload.documento.strip()
+            usuario.correo = payload.correo.strip()
             usuario.tipo_vehiculo = tipo_detectado
             usuario.photo_path = ruta_foto
             usuario.estado = "activo"
         else:
+            # Creamos nuevo registro con los campos obligatorios
             usuario = models.Usuario(
                 nombre=payload.nombre.strip(),
-                placa_vehiculo=placa_detectada,
+                documento=payload.documento.strip(),
+                correo=payload.correo.strip(),
+                placa_vehiculo=placa_normalizada,
                 tipo_vehiculo=tipo_detectado,
                 photo_path=ruta_foto,
                 estado="activo"
@@ -427,45 +481,90 @@ def registrar_camara(payload: RegistroCamaraRequest, db: Session = Depends(datab
         return {
             "estado": "Registro Exitoso",
             "usuario": usuario.nombre,
+            "documento": usuario.documento,
             "placa": usuario.placa_vehiculo,
-            "tipo": usuario.tipo_vehiculo
+            "tipo": usuario.tipo_vehiculo,
+            "id": usuario.id_usuario # Usando el nuevo nombre id_usuario
         }
+        
     except Exception as e:
         db.rollback()
+        print(f"🔥 Error en registro por cámara: {str(e)}")
         if isinstance(e, HTTPException):
             raise e
+        # Manejo de error por si el documento o correo ya existen en otro registro
+        if "UniqueViolation" in str(e) or "uk_" in str(e):
+             raise HTTPException(status_code=400, detail="El documento o correo ya pertenecen a otro usuario.")
         raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
-
+    
+#--- ENDPOINT 4: AUTORIZACIÓN DESDE CÁMARA (CON BÚSQUEDA MEJORADA) ---
 @app.post("/autorizar-camara")
-def autorizar_camara(payload: AutorizacionCamaraRequest, db: Session = Depends(database.get_db)):
+def autorizar_camara(payload: schemas.AutorizacionCamaraRequest, db: Session = Depends(database.get_db)):
+    """
+    Procesa una imagen en Base64 desde una cámara en vivo para autorizar el acceso.
+    Registra el intento en la tabla de auditoría registros_acceso.
+    """
+    # 1. Decodificación de la imagen recibida
     image = decodificar_imagen_base64(payload.image)
 
     try:
+        # 2. IA: Procesamiento para extraer la placa
         _, placa_detectada = procesar_imagen_ia(image)
-        if placa_detectada == PLACA_NO_DETECTADA:
+        
+        # Normalización para búsqueda consistente
+        placa_busqueda = placa_detectada.upper() if placa_detectada != PLACA_NO_DETECTADA else PLACA_NO_DETECTADA
+
+        if placa_busqueda == PLACA_NO_DETECTADA:
+            # Si no hay placa, registramos el intento fallido sin usuario asociado
+            nuevo_log = models.RegistroAcceso(
+                id_usuario_asociado=None,
+                placa_leida=PLACA_NO_DETECTADA,
+                photo_path=guardar_evidencia(image, "acceso_fallido"),
+                exitoso=False
+            )
+            db.add(nuevo_log)
+            db.commit()
             return {"autorizado": False, "usuario": "N/A", "placa": "N/A"}
-        sujeto = buscar_usuario_por_placa(db, placa_detectada)
+
+        # 3. Validación de Identidad
+        # Buscamos en la tabla usuarios usando el nuevo nombre de columna
+        sujeto = db.query(models.Usuario).filter(models.Usuario.placa_vehiculo == placa_busqueda).first()
         es_exitoso = bool(sujeto and sujeto.estado == "activo")
 
+        # 4. Registro de Auditoría (Logs)
         ruta_foto_acceso = guardar_evidencia(image, "acceso_camara")
         nuevo_log = models.RegistroAcceso(
-            usuario_id=sujeto.id if sujeto else None,
-            placa_leida=placa_detectada,
+            id_usuario_asociado=sujeto.id_usuario if sujeto else None, # FK actualizada
+            placa_leida=placa_busqueda,
             photo_path=ruta_foto_acceso,
             exitoso=es_exitoso
         )
         db.add(nuevo_log)
         db.commit()
 
+        # 5. Respuesta de Control
         if es_exitoso:
-            return {"autorizado": True, "usuario": sujeto.nombre, "placa": placa_detectada}
-        return {"autorizado": False, "usuario": "N/A", "placa": "N/A"}
+            return {
+                "autorizado": True, 
+                "usuario": sujeto.nombre, 
+                "placa": placa_busqueda,
+                "registro_id": nuevo_log.id_registro
+            }
+        
+        return {"autorizado": False, "usuario": "Desconocido/Inactivo", "placa": placa_busqueda}
+
     except Exception as e:
         db.rollback()
+        print(f"🔥 Error en autorización de cámara: {str(e)}")
         if isinstance(e, HTTPException):
             raise e
         raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
 
-@app.get("/logs")
+
+@app.get("/logs", response_model=list[schemas.RegistroAcceso])
 def obtener_logs(db: Session = Depends(database.get_db)):
+    """
+    Obtiene los últimos 20 registros de acceso para el dashboard de monitoreo.
+    Ordenados por fecha descendente usando el nuevo modelo.
+    """
     return db.query(models.RegistroAcceso).order_by(models.RegistroAcceso.fecha_acceso.desc()).limit(20).all()

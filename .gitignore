@@ -4,6 +4,8 @@
 *.py[cod]
 *$py.class
 .env
+.env.*
+!.env.example
 
 # --- Node / React (Frontend) ---
 **/node_modules/

@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { Car, ScanFace, UploadCloud, Camera, ArrowLeft, Loader2, CheckCircle, XCircle } from 'lucide-react';
+
+const initialFormState = {
+  nombre: '',
+  documento: '',
+  correo: '',
+  tipo_vehiculo: '',
+  photo_path: '',
+};
 
 const SelectionCard = ({ icon: Icon, title, description, color, onClick }) => {
   const styles = {
@@ -105,7 +113,7 @@ const StatusOverlay = ({ isProcessing, showResult, result, onClose }) => {
 };
 
 const Registro = () => {
-  const [nombre, setNombre] = useState('');
+  const [formulario, setFormulario] = useState(initialFormState);
   const [archivo, setArchivo] = useState(null);
   const [tipo, setTipo] = useState('placa');
   const [categoriaSeleccionada, setCategoriaSeleccionada] = useState(null);
@@ -127,6 +135,34 @@ const Registro = () => {
   const videoRostroRef = useRef(null);
   const canvasRostroRef = useRef(null);
   const streamRostroRef = useRef(null);
+
+  const actualizarFormulario = (campo, valor) => {
+    setFormulario((actual) => ({
+      ...actual,
+      [campo]: valor,
+    }));
+  };
+
+  const resetFormularioVehicular = () => {
+    setFormulario(initialFormState);
+    setArchivo(null);
+  };
+
+  const construirFormDataVehicular = (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('nombre', formulario.nombre.trim());
+    formData.append('documento', formulario.documento.trim());
+    formData.append('correo', formulario.correo.trim());
+    formData.append('tipo_vehiculo', formulario.tipo_vehiculo.trim());
+    formData.append('photo_path', formulario.photo_path);
+    return formData;
+  };
+
+  const blobDesdeBase64 = async (base64) => {
+    const response = await fetch(`data:image/jpeg;base64,${base64}`);
+    return response.blob();
+  };
 
   const detenerCamara = () => {
     if (streamRef.current) {
@@ -193,8 +229,8 @@ const Registro = () => {
   };
 
   const handleRegistroCamara = async () => {
-    if (!nombre.trim()) {
-      alert('Ingresa el nombre del usuario antes de capturar.');
+    if (!formulario.nombre.trim() || !formulario.documento.trim() || !formulario.correo.trim() || !formulario.tipo_vehiculo.trim()) {
+      alert('Completa nombre, documento, correo y tipo de vehiculo antes de capturar.');
       return;
     }
 
@@ -207,33 +243,47 @@ const Registro = () => {
     try {
       setIsProcessing(true);
       setShowResult(false);
-      await axios.post('http://127.0.0.1:8000/registrar-camara', { image, nombre });
+      const imageBlob = await blobDesdeBase64(image);
+      const imageFile = new File([imageBlob], 'captura-vehiculo.jpg', { type: 'image/jpeg' });
+      const formData = construirFormDataVehicular(imageFile);
+      formData.set('photo_path', imageFile.name);
+      await axios.post('http://127.0.0.1:8000/registrar-usuario-ia', formData);
       setResultModal({
         title: 'Registro Exitoso',
-        message: `Registro por camara exitoso para ${nombre}.`,
-        nombre,
+        message: `Registro por camara exitoso para ${formulario.nombre}.`,
+        nombre: formulario.nombre,
       });
       setShowResult(true);
-      setNombre('');
+      resetFormularioVehicular();
       setCamaraActiva(false);
       detenerCamara();
     } catch (error) {
-      const mensajeError = error.response?.data?.detail || error.message;
+      const detalleError = error.response?.data?.detail;
+      const mensajeError = typeof detalleError === 'object' ? detalleError?.error || JSON.stringify(detalleError) : detalleError || error.message;
       console.error('Error detallado:', mensajeError);
+      if (String(mensajeError).toLowerCase().includes('placa')) {
+        setResultModal({
+          error: true,
+          title: 'Registro Fallido',
+          message: 'Error: Esa placa ya esta registrada en la base de datos.',
+          nombre: formulario.nombre,
+        });
+      } else {
       setResultModal({
         error: true,
         title: 'Registro Fallido',
         message: `Error al registrar por camara: ${mensajeError}`,
-        nombre,
+        nombre: formulario.nombre,
       });
+      }
       setShowResult(true);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleRegistroRostroCamara = async () => {
-    if (!nombre.trim()) {
+  const handleRegistroRostroCamara = useCallback(async () => {
+    if (!formulario.nombre.trim()) {
       alert('Ingresa el nombre del usuario antes de capturar el rostro.');
       return;
     }
@@ -249,14 +299,14 @@ const Registro = () => {
       setIsProcessing(true);
       setShowResult(false);
       setPreviewRostro(`data:image/jpeg;base64,${image}`);
-      await axios.post('http://127.0.0.1:8001/registrar-rostro-camara', { nombre, image });
+      await axios.post('http://127.0.0.1:8001/registrar-rostro-camara', { nombre: formulario.nombre, image });
       setResultModal({
         title: 'Registro Exitoso',
-        message: `Registro de rostro por camara exitoso para ${nombre}.`,
-        nombre,
+        message: `Registro de rostro por camara exitoso para ${formulario.nombre}.`,
+        nombre: formulario.nombre,
       });
       setShowResult(true);
-      setNombre('');
+      actualizarFormulario('nombre', '');
       setCamaraRostroActiva(false);
       detenerCamaraRostro();
       setContadorRostro(null);
@@ -270,14 +320,14 @@ const Registro = () => {
           warning: true,
           title: 'No te veo bien',
           message: 'No te veo bien, intenta centrar tu rostro',
-          nombre,
+          nombre: formulario.nombre,
         });
       } else {
         setResultModal({
           error: true,
           title: 'Registro Fallido',
           message: `Error al registrar rostro por camara: ${mensajeError}`,
-          nombre,
+          nombre: formulario.nombre,
         });
       }
       setShowResult(true);
@@ -285,7 +335,7 @@ const Registro = () => {
       setProcesandoRostro(false);
       setIsProcessing(false);
     }
-  };
+  }, [formulario.nombre]);
 
   const iniciarCuentaRegresivaRostro = () => {
     if (procesandoRostro || contadorRostro !== null) return;
@@ -295,40 +345,51 @@ const Registro = () => {
 
   const handleRegistro = async (e) => {
     e.preventDefault();
-    const formData = new FormData();
-    formData.append('file', archivo);
-    formData.append('nombre', nombre);
 
     try {
       setIsProcessing(true);
       setShowResult(false);
       const url = tipo === 'placa' ? 'http://127.0.0.1:8000/registrar-usuario-ia' : 'http://127.0.0.1:8001/registrar-rostro';
+      const formData = tipo === 'placa'
+        ? construirFormDataVehicular(archivo)
+        : (() => {
+            const data = new FormData();
+            data.append('file', archivo);
+            data.append('nombre', formulario.nombre.trim());
+            return data;
+          })();
+
       await axios.post(url, formData);
       setResultModal({
         title: 'Registro Exitoso',
-        message: `Registro de ${tipo} exitoso para ${nombre}.`,
-        nombre,
+        message: `Registro de ${tipo} exitoso para ${formulario.nombre}.`,
+        nombre: formulario.nombre,
       });
       setShowResult(true);
-      setNombre('');
-      setArchivo(null);
+      if (tipo === 'placa') {
+        resetFormularioVehicular();
+      } else {
+        actualizarFormulario('nombre', '');
+        setArchivo(null);
+      }
       e.target.reset();
     } catch (error) {
-      const mensajeError = error.response?.data?.detail || error.message;
+      const detalleError = error.response?.data?.detail;
+      const mensajeError = typeof detalleError === 'object' ? detalleError?.error || JSON.stringify(detalleError) : detalleError || error.message;
       console.error('Error detallado:', mensajeError);
-      if (String(mensajeError).includes('already exists')) {
+      if (String(mensajeError).toLowerCase().includes('placa')) {
         setResultModal({
           error: true,
           title: 'Registro Fallido',
           message: 'Error: Esa placa ya esta registrada en la base de datos.',
-          nombre,
+          nombre: formulario.nombre,
         });
       } else {
         setResultModal({
           error: true,
           title: 'Registro Fallido',
           message: `Error al registrar: ${mensajeError}`,
-          nombre,
+          nombre: formulario.nombre,
         });
       }
       setShowResult(true);
@@ -357,7 +418,7 @@ const Registro = () => {
       setContadorRostro((actual) => (actual === null ? null : actual - 1));
     }, 1000);
     return () => window.clearTimeout(timeoutId);
-  }, [contadorRostro]);
+  }, [contadorRostro, handleRegistroRostroCamara]);
 
   useEffect(() => {
     return () => {
@@ -447,18 +508,36 @@ const Registro = () => {
           <form onSubmit={handleRegistro} className="space-y-4">
             <div>
               <label className="block text-sm font-medium">Nombre del Usuario</label>
-              <input type="text" value={nombre} onChange={(e) => setNombre(e.target.value)} className="w-full border p-2 rounded" required />
+              <input type="text" value={formulario.nombre} onChange={(e) => actualizarFormulario('nombre', e.target.value)} className="w-full border p-2 rounded" required />
             </div>
-            <div>
-              <label className="block text-sm font-medium">Tipo de Acceso</label>
-              <select value={tipo} onChange={(e) => setTipo(e.target.value)} className="w-full border p-2 rounded">
-                <option value="placa">Vehicular (Placa)</option>
-                <option value="rostro">Peatonal (Rostro)</option>
-              </select>
-            </div>
+            {tipo === 'placa' && (
+              <>
+                <div>
+                  <label className="block text-sm font-medium">Documento</label>
+                  <input type="text" value={formulario.documento} onChange={(e) => actualizarFormulario('documento', e.target.value)} className="w-full border p-2 rounded" required />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium">Correo</label>
+                  <input type="email" value={formulario.correo} onChange={(e) => actualizarFormulario('correo', e.target.value)} className="w-full border p-2 rounded" required />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium">Tipo de Vehiculo</label>
+                  <input type="text" value={formulario.tipo_vehiculo} onChange={(e) => actualizarFormulario('tipo_vehiculo', e.target.value)} className="w-full border p-2 rounded" required />
+                </div>
+              </>
+            )}
             <div>
               <label className="block text-sm font-medium">Foto (Placa o Cara)</label>
-              <input type="file" onChange={(e) => setArchivo(e.target.files[0])} className="w-full" required />
+              <input
+                type="file"
+                onChange={(e) => {
+                  const selectedFile = e.target.files[0] || null;
+                  setArchivo(selectedFile);
+                  actualizarFormulario('photo_path', selectedFile?.name || '');
+                }}
+                className="w-full"
+                required
+              />
             </div>
             <button className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700">Registrar en Sistema</button>
           </form>
@@ -479,7 +558,19 @@ const Registro = () => {
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium">Nombre del Usuario</label>
-              <input type="text" value={nombre} onChange={(e) => setNombre(e.target.value)} className="w-full border p-2 rounded" required />
+              <input type="text" value={formulario.nombre} onChange={(e) => actualizarFormulario('nombre', e.target.value)} className="w-full border p-2 rounded" required />
+            </div>
+            <div>
+              <label className="block text-sm font-medium">Documento</label>
+              <input type="text" value={formulario.documento} onChange={(e) => actualizarFormulario('documento', e.target.value)} className="w-full border p-2 rounded" required />
+            </div>
+            <div>
+              <label className="block text-sm font-medium">Correo</label>
+              <input type="email" value={formulario.correo} onChange={(e) => actualizarFormulario('correo', e.target.value)} className="w-full border p-2 rounded" required />
+            </div>
+            <div>
+              <label className="block text-sm font-medium">Tipo de Vehiculo</label>
+              <input type="text" value={formulario.tipo_vehiculo} onChange={(e) => actualizarFormulario('tipo_vehiculo', e.target.value)} className="w-full border p-2 rounded" required />
             </div>
             <button type="button" onClick={iniciarCamara} className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700">
               Tomar Foto con Camara
@@ -512,7 +603,7 @@ const Registro = () => {
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-medium">Nombre del Usuario</label>
-              <input type="text" value={nombre} onChange={(e) => setNombre(e.target.value)} className="w-full border p-2 rounded" required />
+              <input type="text" value={formulario.nombre} onChange={(e) => actualizarFormulario('nombre', e.target.value)} className="w-full border p-2 rounded" required />
             </div>
             <button type="button" onClick={iniciarCamaraRostro} className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700">
               Capturar Rostro con Camara

@@ -1,0 +1,6 @@
+fastmcp
+google-generativeai
+psycopg2-binary
+pymongo
+fastapi
+uvicorn[standard]

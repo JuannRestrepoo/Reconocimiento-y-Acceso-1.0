@@ -1,8 +1,8 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
+  font-family: 'Inter', 'Roboto', 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -10,4 +10,47 @@ body {
 code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
+}
+
+.chat-html-content {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  word-break: break-word;
+  color: #2c3e50;
+  font-family: 'Inter', 'Segoe UI', 'Roboto', sans-serif;
+}
+
+.chat-html-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+  color: #2c3e50;
+  font-size: 0.9rem;
+}
+
+.chat-html-content th,
+.chat-html-content td {
+  padding: 12px 8px;
+  text-align: left;
+  border-bottom: 1px solid #eee;
+  vertical-align: top;
+  word-break: normal !important;
+  white-space: nowrap;
+}
+
+.chat-html-content th {
+  background: #eef5ff;
+  color: #2c3e50;
+  font-weight: 600;
+}
+
+.chat-html-content td {
+  background: rgba(255, 255, 255, 0.75);
+}
+
+.chat-html-content p,
+.chat-html-content div,
+.chat-html-content span {
+  word-break: break-word;
 }
